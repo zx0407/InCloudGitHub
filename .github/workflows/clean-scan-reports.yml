@@ -1,0 +1,58 @@
+name: Monthly clean scan reports & history
+on:
+  schedule:
+    - cron: '0 0 1 * *'
+  workflow_dispatch:
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run cleanup script
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          from datetime import datetime, timedelta
+
+          cutoff = datetime.utcnow() - timedelta(days=30)
+          report_dir = "scan_reports"
+          json_path = "scan_history/scanned_repos.json"
+
+          # 清理报告文件
+          for f in os.listdir(report_dir):
+              if f.startswith("scan_report_") and f.endswith(".txt"):
+                  fp = os.path.join(report_dir, f)
+                  mtime = datetime.fromtimestamp(os.path.getmtime(fp))
+                  if mtime < cutoff:
+                      os.unlink(fp)
+
+          # 清理 json 记录
+          with open(json_path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+          repos = data.get("repos", {})
+          new_repos = {}
+          for k, v in repos.items():
+              try:
+                  t = datetime.strptime(v["last_scan"], "%Y-%m-%d %H:%M:%S")
+                  if t >= cutoff:
+                      new_repos[k] = v
+              except Exception:
+                  pass
+          data["repos"] = new_repos
+          with open(json_path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2, ensure_ascii=False)
+          PY
+
+      - name: Commit & Push
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add scan_reports scan_history/scanned_repos.json
+          git commit -m "auto clean: remove records older than 30 days" || echo "no changes"
+          git push
